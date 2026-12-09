@@ -9,7 +9,7 @@ with open(path.join(this_directory, "README.md"), encoding="utf-8") as f:
 
 setup(
     name="numerai-cli",
-    version="1.1.8",
+    version="1.1.9",
     description="A library for deploying Numer.ai Prediction Nodes.",
     url="https://github.com/numerai/numerai-cli",
     author="Numer.ai",
@@ -24,7 +24,7 @@ setup(
         "click>=7",
         "boto3",
         "botocore",
-        "numerapi>=2.4.5",
+        "numerapi>=3.1.2",
         "colorama",
         "requests",
         "azure-identity",
