@@ -30,6 +30,22 @@ import google.cloud.run_v2 as run_v2
 import google.cloud.logging_v2 as logging_v2
 
 
+CLASSIC_TOURNAMENT = 8
+SIGNALS_TOURNAMENT = 11
+FIRST_MERGED_ROUND = 1433
+
+
+def _get_current_submission_round(api, tournament):
+    if tournament == SIGNALS_TOURNAMENT:
+        try:
+            classic_round = api.get_current_round(CLASSIC_TOURNAMENT)
+        except ValueError:
+            classic_round = None
+        if classic_round is not None and classic_round >= FIRST_MERGED_ROUND:
+            return classic_round
+    return api.get_current_round(tournament)
+
+
 @click.command()
 @click.option(
     "--local",
@@ -143,7 +159,7 @@ def test(ctx, local, command, verbose):
         variables={"modelId": node_config["model_id"]},
         authorization=True,
     )
-    curr_round = api.get_current_round(tournament)
+    curr_round = _get_current_submission_round(api, tournament)
     latest_subs = sorted(
         filter(
             lambda sub: sub["round"]["number"] == curr_round, res["data"]["submissions"]
