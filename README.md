@@ -421,6 +421,10 @@ numerai-python3
 - `requirements.txt`: Defines python packages required to run the code.
 - `predict.py`: Gets run by default locally and in the cloud when running `numerai test` without the `--command|-c` option.
 
+### FutureSearch Example (`futuresearch-python3`)
+
+The `futuresearch-python3` example wires the [FutureSearch](https://futuresearch.ai) Python SDK (`agent_map` or numeric `forecast`) into Classic v6 (`v6.0/live.parquet`, partial coverage `>= 100` live tickers keyed by `numerai_ticker`), with rolling refreshes, EMA score smoothing, and optional S3 score caching for two-stage `research` and `submit` runs. See [`numerai/examples/futuresearch-python3/README.md`](./numerai/examples/futuresearch-python3/README.md) for configuration and scheduling details.
+
 ### RLang Example
 
 ```shell

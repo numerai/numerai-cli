@@ -21,10 +21,11 @@ jobs:
       - run: pip install .
       - run: numerai copy-example
       - run: test -e tournament-python3/predict.py
-      - name: Test Classic and Signals examples
+      - name: Test Classic, Signals, and FutureSearch examples
         if: matrix.python-version == '3.13'
         run: |
           pip install -r numerai/examples/signals-python3/requirements.txt
+          pip install -r numerai/examples/futuresearch-python3/requirements.txt
           python -m unittest discover -s tests -v
 
   build-docker:
@@ -35,6 +36,11 @@ jobs:
       - run: |
           cd numerai/examples/tournament-python3 \
           && docker build -t example-python \
+            --build-arg NUMERAI_PUBLIC_ID=test \
+            --build-arg NUMERAI_SECRET_KEY=test .
+      - run: |
+          cd numerai/examples/futuresearch-python3 \
+          && docker build -t example-futuresearch \
             --build-arg NUMERAI_PUBLIC_ID=test \
             --build-arg NUMERAI_SECRET_KEY=test .
 
