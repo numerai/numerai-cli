@@ -282,23 +282,34 @@ def select_tickers_to_refresh(
 ) -> list[str]:
     """Choose which tickers to send to FutureSearch on this run.
 
-    Unscored tickers are prioritized first (so a cold start populates the
-    universe cleanly). Once populated, refreshes `ceil(len(universe) *
-    refresh_fraction)` of the oldest cached tickers per run.
+    While fewer than `MIN_LIVE_TICKERS` universe tickers are cached (cold
+    start), unscored tickers are prioritized so the model reaches valid Classic
+    v6 coverage. Once populated, refreshes `ceil(len(universe) *
+    refresh_fraction)` tickers per run while always reserving budget for the
+    stalest cached tickers so persistently failing unscored rows cannot starve
+    rolling refreshes.
     """
     unscored = [t for t in universe if t not in cache or cache[t].get("score") is None]
-    if unscored:
+    scored_sorted = sorted(
+        (t for t in universe if t in cache and cache[t].get("score") is not None),
+        key=lambda t: (str(cache[t].get("updated_at", "")), t),
+    )
+
+    if len(scored_sorted) < MIN_LIVE_TICKERS:
         batch = unscored
     else:
         fraction = max(0.0, min(1.0, refresh_fraction))
         if fraction == 0.0:
             return []
         refresh_count = max(1, math.ceil(len(universe) * fraction))
-        scored_sorted = sorted(
-            universe,
-            key=lambda t: (str(cache[t].get("updated_at", "")), t),
-        )
-        batch = scored_sorted[:refresh_count]
+        if unscored and refresh_count > 1:
+            unscored_quota = min(len(unscored), max(1, refresh_count // 2))
+            stale_quota = refresh_count - unscored_quota
+            batch = unscored[:unscored_quota] + scored_sorted[:stale_quota]
+        elif unscored:
+            batch = scored_sorted[:1]
+        else:
+            batch = scored_sorted[:refresh_count]
 
     if max_rows_per_run is not None and max_rows_per_run > 0:
         batch = batch[:max_rows_per_run]

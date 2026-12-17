@@ -72,6 +72,33 @@ class FutureSearchExampleTest(unittest.TestCase):
         )
         self.assertEqual(len(capped), 7)
 
+    def test_select_tickers_to_refresh_unscored_failure_does_not_starve_stale_refresh(self):
+        universe = _make_tickers(150)
+        # 149 cached tickers + 1 persistently failing unscored ticker.
+        cache = {
+            ticker: {
+                "score": float(i) / 150.0,
+                "updated_at": f"2026-12-{(i % 28) + 1:02d}T09:00:00+00:00",
+            }
+            for i, ticker in enumerate(universe[:-1])
+        }
+        batch = fs_example.select_tickers_to_refresh(
+            universe, cache=cache, refresh_fraction=0.2
+        )
+        self.assertEqual(len(batch), 30)
+        self.assertIn(universe[-1], batch)
+        cached_in_batch = [t for t in batch if t in cache]
+        self.assertEqual(len(cached_in_batch), 29)
+
+        # Even with many unscored tickers, at least half the budget refreshes stale cached rows.
+        smaller_cache = {t: cache[t] for t in universe[:110]}
+        split_batch = fs_example.select_tickers_to_refresh(
+            universe, cache=smaller_cache, refresh_fraction=0.2
+        )
+        self.assertEqual(len(split_batch), 30)
+        self.assertEqual(sum(1 for t in split_batch if t not in smaller_cache), 15)
+        self.assertEqual(sum(1 for t in split_batch if t in smaller_cache), 15)
+
     def test_extract_valid_scores_isolates_failed_rows_agent_map(self):
         result_df = pd.DataFrame(
             [
