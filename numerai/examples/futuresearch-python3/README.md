@@ -4,7 +4,7 @@ This example uses the [FutureSearch](https://futuresearch.ai) Python SDK to rese
 
 ## Why this architecture
 
-- **Partial coverage (`>= 100` live tickers):** Classic v6 ("Unity") accepts real tickers (`numerai_ticker`) down to 100 live tickers. Scoring a focused liquid universe (default `150` tickers from `tickers.txt`) avoids paying to research all ~7,000 stocks every day.
+- **Partial coverage (`>= 100` live tickers) + multi-ticker batching:** Classic v6 ("Unity") accepts real tickers (`numerai_ticker`) down to 100 live tickers. High-effort `forecast()` reserves ~$2/row (so all ~7,000 stocks would reserve ~$14,000). Instead, this example defaults to `agent_map(return_table=True)` with `TICKERS_PER_ROW=10` over a curated `150`-ticker liquid US universe — only **15 FutureSearch rows** on cold start (~$2–$4) and **3 rows/day** on daily rolling refreshes (~$0.30–$0.60/day), comfortably fitting within a $20 Starter budget. Set `TICKERS_PER_ROW=1` if you want one dedicated agent per ticker.
 - **Rolling refresh + EMA smoothing:** Classic v6 applies a neutral-churn penalty against your previous 5 on-time rounds, and re-scoring every stock from scratch daily is both noisy and expensive. After an initial cold-start pass, each daily run refreshes only the stalest `REFRESH_FRACTION` (default `0.2`, ~30 tickers/day) and EMA-blends (`EMA_ALPHA=0.3`) new scores into the persistent cache.
 - **Two-stage scheduling for the 1-hour weekday window:** Weekday rounds open no earlier than 12:00 UTC and close no earlier than 13:00 UTC. Run `--mode research` a few hours before round open (persisting scores to S3 via `CACHE_S3_BUCKET`), then run `--mode submit` right after 12:00 UTC (or via Numerai's round-open webhook) to intersect cached scores with the freshly opened `v6.0/live.parquet` and upload in seconds.
 
@@ -19,6 +19,7 @@ This example uses the [FutureSearch](https://futuresearch.ai) Python SDK to rese
 | `RUN_MODE` | `all` | `research`, `submit`, or `all` |
 | `FUTURESEARCH_MODE` | `agent_map` | `agent_map` (cheaper per-row web research + Pydantic score) or `forecast` (numeric percentiles) |
 | `FUTURESEARCH_EFFORT` | `low` | `low`, `medium`, or `high` (`forecast` supports `low` or `high`) |
+| `TICKERS_PER_ROW` | `10` | Tickers researched per `agent_map` row (`> 1` uses `return_table=True` to cut row count & spend 10x; set `1` for one agent per ticker) |
 | `UNIVERSE_SIZE` | `150` | Number of live tickers to cover (`>= 100`) |
 | `REFRESH_FRACTION` | `0.2` | Fraction of cached universe refreshed per daily run |
 | `MAX_ROWS_PER_RUN` | *(unset)* | Optional hard cap on FutureSearch rows per run |

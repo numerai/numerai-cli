@@ -70,6 +70,19 @@ AGENT_MAP_TASK = (
     "be cleanly ranked cross-sectionally."
 )
 
+AGENT_MAP_BATCH_TASK = (
+    "For EACH publicly traded US ticker listed in the `tickers` column, research "
+    "recent fundamentals, earnings revisions, guidance, valuation relative to "
+    "peers, recent news catalysts, and 1-to-3 month price/sentiment momentum. "
+    "Compare the tickers in this batch cross-sectionally and return one record "
+    "per ticker using the exact `numerai_ticker` string from the input list "
+    "(e.g., 'AAPL US') with a forward 20-trading-day market-relative return "
+    "attractiveness `score` between -1.0 (strongly expected to underperform) "
+    "and +1.0 (strongly expected to outperform), with 0.0 neutral. Use "
+    "fine-grained decimal values (e.g., -0.42, 0.17, 0.63) so stocks rank "
+    "cleanly."
+)
+
 FORECAST_CONTEXT = (
     "Each row asks for the 20-trading-day excess return of a liquid US equity "
     "relative to the S&P 500 index, expressed in percentage points (e.g., +2.5 "
@@ -81,6 +94,25 @@ FORECAST_CONTEXT = (
 class EquitySignal(BaseModel):
     """Structured per-ticker score returned by `futuresearch.ops.agent_map`."""
 
+    score: float = Field(
+        ge=-1.0,
+        le=1.0,
+        description=(
+            "Expected 20-trading-day market-relative return signal from -1.0 "
+            "(strong underperformance) to +1.0 (strong outperformance)."
+        ),
+    )
+    rationale: str = Field(
+        description="Concise summary of the key fundamental and catalyst drivers."
+    )
+
+
+class BatchEquitySignal(BaseModel):
+    """Structured item returned per ticker by batched `agent_map(return_table=True)`."""
+
+    numerai_ticker: str = Field(
+        description="Exact Numerai ticker from the input batch (e.g., 'AAPL US')."
+    )
     score: float = Field(
         ge=-1.0,
         le=1.0,
@@ -321,13 +353,22 @@ def _ticker_to_symbol(numerai_ticker: str) -> str:
     return numerai_ticker.split()[0] if numerai_ticker else numerai_ticker
 
 
+def _chunk_tickers(tickers: list[str], chunk_size: int) -> list[list[str]]:
+    """Split tickers into fixed-size batches for multi-ticker FutureSearch rows."""
+    if chunk_size < 1:
+        raise ValueError(f"tickers_per_row ({chunk_size}) must be >= 1")
+    return [tickers[i : i + chunk_size] for i in range(0, len(tickers), chunk_size)]
+
+
 def _extract_valid_scores(
     result_df: pd.DataFrame,
     mode: str,
+    allowed_tickers: list[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Extract valid numeric scores from a FutureSearch result DataFrame.
 
-    Isolates partial failures (`_status == "failed"`) and drops NaN/inf rows.
+    Isolates partial failures (`_status == "failed"`), normalizes ticker names
+    against `allowed_tickers` when provided, and drops NaN/inf rows.
     """
     if result_df.empty or "numerai_ticker" not in result_df.columns:
         return {}
@@ -366,11 +407,29 @@ def _extract_valid_scores(
     else:
         raise ValueError(f"Unsupported FUTURESEARCH_MODE: {mode}")
 
+    canonical_by_upper: dict[str, str] = {}
+    canonical_by_symbol: dict[str, str] = {}
+    if allowed_tickers is not None:
+        for t in allowed_tickers:
+            canonical_by_upper[t.upper()] = t
+            sym = _ticker_to_symbol(t).upper()
+            if sym not in canonical_by_symbol:
+                canonical_by_symbol[sym] = t
+
     extracted: dict[str, dict[str, Any]] = {}
     for idx, val in raw_scores.items():
         if pd.isna(val) or not math.isfinite(float(val)):
             continue
-        ticker = str(df.loc[idx, "numerai_ticker"]).strip()
+        raw_ticker = str(df.loc[idx, "numerai_ticker"]).strip()
+        if allowed_tickers is not None:
+            upper = raw_ticker.upper()
+            ticker = canonical_by_upper.get(upper) or canonical_by_symbol.get(
+                _ticker_to_symbol(upper)
+            )
+            if ticker is None:
+                continue
+        else:
+            ticker = raw_ticker
         rationale = ""
         if "rationale" in df.columns and pd.notna(df.loc[idx, "rationale"]):
             rationale = str(df.loc[idx, "rationale"])
@@ -385,39 +444,78 @@ async def _run_futuresearch_async(
     tickers: list[str],
     mode: str = "agent_map",
     effort: str = "low",
+    tickers_per_row: int = 10,
 ) -> dict[str, dict[str, Any]]:
     """Call FutureSearch asynchronously for a batch of tickers."""
     if not tickers:
         return {}
+
+    try:
+        balance = await futuresearch.get_billing_balance()
+        if balance.current_balance_dollars is not None:
+            logger.info(
+                "FutureSearch billing balance: $%.2f", balance.current_balance_dollars
+            )
+    except Exception as exc:
+        logger.debug("Skipping billing balance check: %s", exc)
 
     as_of_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     session_name = f"numerai-v6-{mode}-{as_of_date}"
 
     async with futuresearch.create_session(name=session_name) as session:
         if mode == "agent_map":
-            input_df = pd.DataFrame(
-                [
-                    {
-                        "numerai_ticker": ticker,
-                        "symbol": _ticker_to_symbol(ticker),
-                        "as_of_date": as_of_date,
-                    }
-                    for ticker in tickers
-                ]
-            )
             effort_enum = EffortLevel(effort.lower())
-            logger.info(
-                "Running FutureSearch agent_map on %d tickers (effort=%s)",
-                len(tickers),
-                effort_enum.value,
-            )
-            result = await agent_map(
-                task=AGENT_MAP_TASK,
-                session=session,
-                input=input_df,
-                response_model=EquitySignal,
-                effort_level=effort_enum,
-            )
+            if tickers_per_row > 1:
+                chunks = _chunk_tickers(tickers, tickers_per_row)
+                input_df = pd.DataFrame(
+                    [
+                        {
+                            "batch_id": idx + 1,
+                            "tickers": ", ".join(chunk),
+                            "as_of_date": as_of_date,
+                        }
+                        for idx, chunk in enumerate(chunks)
+                    ]
+                )
+                logger.info(
+                    "Running batched FutureSearch agent_map: %d tickers across %d rows "
+                    "(tickers_per_row=%d, effort=%s)",
+                    len(tickers),
+                    len(chunks),
+                    tickers_per_row,
+                    effort_enum.value,
+                )
+                result = await agent_map(
+                    task=AGENT_MAP_BATCH_TASK,
+                    session=session,
+                    input=input_df,
+                    response_model=BatchEquitySignal,
+                    return_table=True,
+                    effort_level=effort_enum,
+                )
+            else:
+                input_df = pd.DataFrame(
+                    [
+                        {
+                            "numerai_ticker": ticker,
+                            "symbol": _ticker_to_symbol(ticker),
+                            "as_of_date": as_of_date,
+                        }
+                        for ticker in tickers
+                    ]
+                )
+                logger.info(
+                    "Running FutureSearch agent_map on %d tickers (effort=%s)",
+                    len(tickers),
+                    effort_enum.value,
+                )
+                result = await agent_map(
+                    task=AGENT_MAP_TASK,
+                    session=session,
+                    input=input_df,
+                    response_model=EquitySignal,
+                    effort_level=effort_enum,
+                )
         elif mode == "forecast":
             input_df = pd.DataFrame(
                 [
@@ -453,19 +551,27 @@ async def _run_futuresearch_async(
 
     if result.error:
         logger.warning("FutureSearch reported task-level error: %s", result.error)
-    return _extract_valid_scores(result.data, mode=mode)
+    return _extract_valid_scores(result.data, mode=mode, allowed_tickers=tickers)
 
 
 def score_tickers(
     tickers: list[str],
     mode: str = "agent_map",
     effort: str = "low",
+    tickers_per_row: int = 10,
 ) -> dict[str, dict[str, Any]]:
     """Synchronous wrapper around FutureSearch scoring."""
     if not tickers:
         return {}
     ensure_futuresearch_api_key()
-    return asyncio.run(_run_futuresearch_async(tickers, mode=mode, effort=effort))
+    return asyncio.run(
+        _run_futuresearch_async(
+            tickers,
+            mode=mode,
+            effort=effort,
+            tickers_per_row=tickers_per_row,
+        )
+    )
 
 
 def merge_scores_into_cache(
@@ -561,6 +667,7 @@ def run_pipeline(
 
     fs_mode = os.getenv("FUTURESEARCH_MODE", "agent_map").strip().lower()
     fs_effort = os.getenv("FUTURESEARCH_EFFORT", "low").strip().lower()
+    tickers_per_row = int(os.getenv("TICKERS_PER_ROW", "10"))
     universe_size = int(os.getenv("UNIVERSE_SIZE", "150"))
     refresh_fraction = float(os.getenv("REFRESH_FRACTION", "0.2"))
     max_rows_env = os.getenv("MAX_ROWS_PER_RUN", "").strip()
@@ -595,7 +702,12 @@ def run_pipeline(
             len(to_refresh),
         )
         if to_refresh:
-            new_scores = score_tickers(to_refresh, mode=fs_mode, effort=fs_effort)
+            new_scores = score_tickers(
+                to_refresh,
+                mode=fs_mode,
+                effort=fs_effort,
+                tickers_per_row=tickers_per_row,
+            )
             logger.info(
                 "FutureSearch returned %d/%d valid scores",
                 len(new_scores),

@@ -113,6 +113,21 @@ class FutureSearchExampleTest(unittest.TestCase):
         self.assertAlmostEqual(extracted["AAPL US"]["raw_score"], 0.45)
         self.assertAlmostEqual(extracted["AMZN US"]["raw_score"], -0.25)
 
+    def test_extract_valid_scores_normalizes_and_filters_batched_tickers(self):
+        result_df = pd.DataFrame(
+            [
+                {"numerai_ticker": "aapl", "score": 0.4, "rationale": "short symbol"},
+                {"numerai_ticker": "MSFT US", "score": -0.2, "rationale": "exact"},
+                {"numerai_ticker": "HALLUCINATED US", "score": 0.9, "rationale": "drop me"},
+            ]
+        )
+        extracted = fs_example._extract_valid_scores(
+            result_df, mode="agent_map", allowed_tickers=["AAPL US", "MSFT US"]
+        )
+        self.assertEqual(sorted(extracted.keys()), ["AAPL US", "MSFT US"])
+        self.assertAlmostEqual(extracted["AAPL US"]["raw_score"], 0.4)
+        self.assertAlmostEqual(extracted["MSFT US"]["raw_score"], -0.2)
+
     def test_extract_valid_scores_forecast_mode(self):
         result_df = pd.DataFrame(
             [
@@ -228,6 +243,7 @@ class FutureSearchExampleTest(unittest.TestCase):
                 "FUTURESEARCH_API_KEY": "test-fs-key",
                 "FUTURESEARCH_MODE": "agent_map",
                 "FUTURESEARCH_EFFORT": "low",
+                "TICKERS_PER_ROW": "10",
                 "UNIVERSE_SIZE": "105",
                 "REFRESH_FRACTION": "0.2",
                 "EMA_ALPHA": "0.3",
@@ -238,6 +254,11 @@ class FutureSearchExampleTest(unittest.TestCase):
             with (
                 patch.dict(os.environ, env_overrides, clear=False),
                 patch.object(fs_example.pd, "read_parquet", return_value=live_df),
+                patch.object(
+                    fs_example.futuresearch,
+                    "get_billing_balance",
+                    new=AsyncMock(return_value=Mock(current_balance_dollars=20.0)),
+                ),
                 patch.object(
                     fs_example.futuresearch, "create_session", side_effect=fake_create_session
                 ),
@@ -254,6 +275,10 @@ class FutureSearchExampleTest(unittest.TestCase):
                 self.assertIsNone(res1)
                 api.upload_predictions.assert_not_called()
                 mock_agent_map.assert_awaited_once()
+                # 105 tickers batched at 10 per row -> 11 FutureSearch rows with return_table=True.
+                call_kwargs = mock_agent_map.await_args.kwargs
+                self.assertTrue(call_kwargs["return_table"])
+                self.assertEqual(len(call_kwargs["input"]), 11)
                 saved = json.loads(Path(cache_file).read_text(encoding="utf-8"))
                 self.assertEqual(len(saved["scores"]), 105)
 
