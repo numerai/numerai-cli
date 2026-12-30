@@ -137,7 +137,7 @@ def terraform(tf_cmd, verbose, provider, env_vars=None, inputs=None, version="1.
     stdout, stderr = execute(cmd, verbose)
     # if user accidentally deleted a resource, refresh terraform and try again
     if b"ResourceNotFoundException" in stdout or b"NoSuchEntity" in stdout:
-        refresh = build_tf_cmd("refresh", env_vars, inputs, version, verbose)
+        refresh = build_tf_cmd("refresh", provider, env_vars, inputs, version, verbose)
         execute(refresh, verbose)
         stdout, stderr = execute(cmd, verbose)
     return stdout
