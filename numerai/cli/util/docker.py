@@ -33,7 +33,7 @@ def check_for_dockerfile(path):
             fg="red",
         )
         exit(1)
-    if Path.home() == dockerfile_path:
+    if Path.home() == Path(path).resolve():
         click.secho(
             f"DO NOT PUT THE DOCKERFILE IN YOUR HOME PATH, please ensure this node "
             f"was created from an example or follows the Prediction Node Architecture. "

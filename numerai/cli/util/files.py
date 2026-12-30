@@ -72,7 +72,7 @@ def copy_files(src, dst, force=False, verbose=True):
         dst_file = os.path.join(dst, filename)
         if os.path.exists(dst_file) and not force:
             if not click.confirm(f"{filename} already exists. Overwrite?"):
-                return
+                continue
         if os.path.isdir(src_file):
             if verbose:
                 click.secho(f"copying directory {dst_file}", fg="yellow")
@@ -88,7 +88,7 @@ def copy_example(example, dest, verbose):
     example_dir = os.path.join(EXAMPLE_PATH, example)
     dst_dir = dest if dest is not None else example
 
-    if Path.home() == dst_dir:
+    if Path.home() == Path(dst_dir).resolve():
         click.secho("Do not copy example files to your home directory.", fg="red")
         exit(1)
 
