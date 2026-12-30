@@ -26,10 +26,8 @@ def destroy_all(ctx, verbose, preserve_node_config):
         click.secho(".numerai directory not setup, run `numerai setup`...", fg="red")
         return
 
-    if not click.prompt(
-        "THIS WILL DELETE ALL YOUR NODES, ARE YOU SURE? (y/n)",
-    ):
-        exit(0)
+    if not click.confirm("THIS WILL DELETE ALL YOUR NODES, ARE YOU SURE?"):
+        return
 
     nodes_config = load_or_init_nodes()
 
